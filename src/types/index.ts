@@ -4,6 +4,16 @@ export type LineItemType = 'labor' | 'parts';
 /** Who a document is made out to. Absent on documents saved by older versions = 'individual'. */
 export type ClientType = 'individual' | 'organization';
 
+/** A photo attached to a line item. Stored inline, so keep it small — see `utils/photo.ts`. */
+export interface LineItemPhoto {
+  id: string;
+  /** Downscaled JPEG as a `data:` URL, produced by `compressPhoto()` */
+  dataUrl: string;
+  /** Pixel size of `dataUrl`, so renderers can lay it out without decoding it */
+  width: number;
+  height: number;
+}
+
 export interface LineItem {
   id: string;
   description: string;
@@ -15,6 +25,8 @@ export interface LineItem {
   hours?: number;
   /** Optional notes shown beneath this line item */
   lineNotes?: string;
+  /** Optional photos for this item. Only invoices offer the attach control today */
+  photos?: LineItemPhoto[];
 }
 
 export interface Estimate {

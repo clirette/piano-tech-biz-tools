@@ -19,6 +19,7 @@ import {
   payLinkLabel,
 } from './payment';
 import { clientDetailLines } from './client';
+import { itemsWithPhotos, photoGroupTitle, photoReferenceLabel } from './photo';
 
 const LINE_ITEM_FONT_SIZE = 10;
 const LINE_ITEM_CELL_PADDING = 6;
@@ -31,6 +32,10 @@ const PAYMENT_QR_MAX_COLS = 3;
 const PAYMENT_QR_GAP = 12;
 /** Modules of white margin the QR spec requires around the symbol. */
 const QR_QUIET_ZONE = 4;
+/** Photos section grid: columns per row, gap between cells, and cell height as a share of width. */
+const PHOTO_COLS = 3;
+const PHOTO_GAP = 12;
+const PHOTO_CELL_ASPECT = 3 / 4;
 
 export function generateEstimatePdf(estimate: Estimate, company: CompanySettings): void {
   const doc = new jsPDF({ unit: 'pt', format: 'letter' });
@@ -234,7 +239,9 @@ export function generateInvoicePdf(invoice: Invoice, company: CompanySettings): 
 
   // Line items table
   const descWidth = descriptionColumnWidth(pageWidth, margin);
-  const { rows, boldLineCounts } = buildLineItemRows(doc, invoice.lineItems, descWidth);
+  const { rows, boldLineCounts } = buildLineItemRows(doc, invoice.lineItems, descWidth, {
+    photoRefs: true,
+  });
 
   autoTable(doc, {
     startY: y,
@@ -275,6 +282,7 @@ export function generateInvoicePdf(invoice: Invoice, company: CompanySettings): 
 
   const pageHeight = doc.internal.pageSize.getHeight();
   y = drawPaymentBlock(doc, company.payment, y, pageWidth, pageHeight, margin);
+  y = drawPhotosSection(doc, invoice.lineItems, y, pageWidth, pageHeight, margin);
 
   if (company.googleReviewUrl && company.showGoogleReviewOnInvoices) {
     if (y + 20 > pageHeight - margin) {
@@ -411,6 +419,91 @@ function drawPaymentBlock(
 }
 
 /**
+ * Draws the invoice's Photos section — each line item that has photos, under
+ * its description, in a grid — and returns the new `y`. The on-screen twin is
+ * the Photos block in `InvoicePreviewPage.tsx`; both pick the items with
+ * `itemsWithPhotos` from `utils/photo.ts`.
+ *
+ * Each photo is fitted inside a fixed cell, keeping its aspect ratio. A group's
+ * title never sits alone at the bottom of a page: it moves to the next page
+ * with its first row of photos.
+ */
+function drawPhotosSection(
+  doc: jsPDF,
+  items: LineItem[],
+  y: number,
+  pageWidth: number,
+  pageHeight: number,
+  margin: number,
+): number {
+  const groups = itemsWithPhotos(items);
+  if (groups.length === 0) return y;
+
+  const contentWidth = pageWidth - margin * 2;
+  const cellWidth = (contentWidth - (PHOTO_COLS - 1) * PHOTO_GAP) / PHOTO_COLS;
+  const cellHeight = cellWidth * PHOTO_CELL_ASPECT;
+  const bottom = pageHeight - margin;
+
+  const titleLinesFor = (title: string): string[] => {
+    doc.setFontSize(10).setFont('helvetica', 'bold');
+    return doc.splitTextToSize(title, contentWidth);
+  };
+
+  // separator (14) + heading (14), kept with the first group's title and first row
+  const firstTitleHeight = titleLinesFor(photoGroupTitle(groups[0])).length * 14;
+  if (y + 28 + firstTitleHeight + cellHeight > bottom) {
+    doc.addPage();
+    y = margin;
+  }
+  doc.setDrawColor(200, 200, 200);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 14;
+  doc.setFontSize(10).setFont('helvetica', 'bold').setTextColor(30, 30, 30);
+  doc.text('Photos', margin, y);
+  y += 14;
+
+  for (const item of groups) {
+    const titleLines = titleLinesFor(photoGroupTitle(item));
+    if (y + titleLines.length * 14 + cellHeight > bottom) {
+      doc.addPage();
+      y = margin;
+    }
+    doc.setFontSize(10).setFont('helvetica', 'bold').setTextColor(50, 50, 50);
+    titleLines.forEach(line => {
+      doc.text(line, margin, y);
+      y += 14;
+    });
+    y -= 6; // pull the grid up toward its title; text baselines leave room below
+
+    item.photos.forEach((photo, i) => {
+      const col = i % PHOTO_COLS;
+      if (col === 0 && i > 0) y += cellHeight + PHOTO_GAP;
+      if (col === 0 && y + cellHeight > bottom) {
+        doc.addPage();
+        y = margin;
+      }
+      const cellX = margin + col * (cellWidth + PHOTO_GAP);
+      const scale = Math.min(cellWidth / photo.width, cellHeight / photo.height);
+      const w = photo.width * scale;
+      const h = photo.height * scale;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(220, 220, 220);
+      doc.rect(cellX, y, cellWidth, cellHeight, 'FD');
+      try {
+        const format = photo.dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+        doc.addImage(photo.dataUrl, format, cellX + (cellWidth - w) / 2, y + (cellHeight - h) / 2, w, h);
+      } catch {
+        // A corrupt image (e.g. a hand-edited backup) leaves an empty frame rather than no PDF.
+      }
+    });
+    y += cellHeight + PHOTO_GAP + 4;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  return y;
+}
+
+/**
  * Paints a QR module matrix as filled rects, merging each row's consecutive dark
  * modules into a single rect. Mirrors `components/QrCode.tsx` so the PDF and the
  * on-screen preview draw the same symbol from the same `qrMatrix` output.
@@ -460,7 +553,12 @@ function descriptionColumnWidth(pageWidth: number, margin: number): number {
  * description can be drawn bold while its line notes stay in the regular weight.
  * Also returns how many wrapped lines of each cell belong to the description.
  */
-function buildLineItemRows(doc: jsPDF, items: LineItem[], descWidth: number) {
+function buildLineItemRows(
+  doc: jsPDF,
+  items: LineItem[],
+  descWidth: number,
+  { photoRefs = false }: { photoRefs?: boolean } = {},
+) {
   const textWidth = descWidth - LINE_ITEM_CELL_PADDING * 2;
   const boldLineCounts: number[] = [];
   doc.setFontSize(LINE_ITEM_FONT_SIZE);
@@ -474,6 +572,8 @@ function buildLineItemRows(doc: jsPDF, items: LineItem[], descWidth: number) {
     const noteLines: string[] = item.lineNotes
       ? doc.splitTextToSize(item.lineNotes, textWidth)
       : [];
+    const photoRef = photoRefs ? photoReferenceLabel(item) : '';
+    if (photoRef) noteLines.push(...(doc.splitTextToSize(photoRef, textWidth) as string[]));
     boldLineCounts.push(descLines.length);
 
     return [

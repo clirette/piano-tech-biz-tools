@@ -12,6 +12,8 @@ import { DEFAULT_COMPANY_SETTINGS, CompanySettings, Estimate, Invoice } from '..
 
 const rectCalls: number[][] = [];
 const textCalls: string[] = [];
+/** [x, y, w, h] of each image drawn (no test company has a logo, so these are photos) */
+const imageCalls: number[][] = [];
 
 vi.mock('jspdf', async importOriginal => {
   const actual = await importOriginal<typeof import('jspdf')>();
@@ -36,6 +38,13 @@ vi.mock('jspdf', async importOriginal => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         return (realText as any)(...a);
       }) as typeof this.text;
+      // Record images instead of decoding them, so tests can use placeholder
+      // data URLs. Arguments: (data, format, x, y, w, h).
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      this.addImage = ((...a: any[]) => {
+        imageCalls.push(a.slice(2, 6).map(Number));
+        return this;
+      }) as typeof this.addImage;
       // `save` is overloaded (it can return a Promise), so cast rather than
       // try to satisfy both signatures with a stub.
       this.save = ((): RecordingPdf => this) as typeof this.save;
@@ -97,6 +106,7 @@ function qrModuleRects() {
 beforeEach(() => {
   rectCalls.length = 0;
   textCalls.length = 0;
+  imageCalls.length = 0;
 });
 
 describe('generateInvoicePdf — payment QR', () => {
@@ -287,5 +297,75 @@ describe('client block — organizations', () => {
   it('prints no Attn line for an individual, even with a leftover contact', () => {
     generateInvoicePdf({ ...invoice, clientType: 'individual', clientContact: 'Dana Ruiz' }, companyWith({}));
     expect(textCalls.some(t => t.startsWith('Attn:'))).toBe(false);
+  });
+});
+
+describe('generateInvoicePdf — line item photos', () => {
+  const photo = (id: string, width = 1024, height = 768) => ({
+    id,
+    dataUrl: 'data:image/jpeg;base64,AAAA',
+    width,
+    height,
+  });
+
+  const withPhotos: Invoice = {
+    ...invoice,
+    lineItems: [
+      { ...invoice.lineItems[0], photos: [photo('p1'), photo('p2', 768, 1024)] },
+      { id: 'li2', description: 'Pitch raise', type: 'labor', quantity: 1, unitPriceCents: 5000 },
+      { id: 'li3', description: 'Hammer filing', type: 'labor', quantity: 1, unitPriceCents: 9000, photos: [photo('p3')] },
+    ],
+  };
+
+  it('draws every photo, under a Photos heading and its line item title', () => {
+    generateInvoicePdf(withPhotos, companyWith({}));
+    expect(imageCalls).toHaveLength(3);
+    expect(textCalls).toContain('Photos');
+    expect(textCalls).toContain('Standard tuning');
+    expect(textCalls).toContain('Hammer filing');
+  });
+
+  it('points to the photos from the line item row', () => {
+    generateInvoicePdf(withPhotos, companyWith({}));
+    expect(textCalls).toContain('2 photos — see Photos');
+    expect(textCalls).toContain('1 photo — see Photos');
+  });
+
+  it('keeps each photo inside its cell and its aspect ratio', () => {
+    generateInvoicePdf(withPhotos, companyWith({}));
+    const [landscape, portrait] = imageCalls;
+    expect(landscape[2] / landscape[3]).toBeCloseTo(1024 / 768);
+    expect(portrait[2] / portrait[3]).toBeCloseTo(768 / 1024);
+    // Same cell, so the portrait photo is narrower and the same height
+    expect(portrait[3]).toBeCloseTo(landscape[3]);
+    expect(portrait[2]).toBeLessThan(landscape[2]);
+  });
+
+  it('draws no Photos section when no item has photos', () => {
+    generateInvoicePdf(invoice, companyWith({}));
+    expect(imageCalls).toHaveLength(0);
+    expect(textCalls).not.toContain('Photos');
+    expect(textCalls.some(t => t.includes('see Photos'))).toBe(false);
+  });
+
+  it('keeps every photo on a page when there are many', () => {
+    const many: Invoice = {
+      ...invoice,
+      notes: 'Detail. '.repeat(120),
+      lineItems: Array.from({ length: 4 }, (_, i) => ({
+        id: `li${i}`,
+        description: `Repair ${i}`,
+        type: 'labor' as const,
+        quantity: 1,
+        unitPriceCents: 10000,
+        photos: Array.from({ length: 5 }, (_, j) => photo(`p${i}-${j}`)),
+      })),
+    };
+    generateInvoicePdf(many, companyWith({}));
+    expect(imageCalls).toHaveLength(20);
+    for (const [, y, , h] of imageCalls) {
+      expect(y).toBeGreaterThanOrEqual(48);
+      expect(y + h).toBeLessThanOrEqual(792 - 48);
+    }
   });
 });

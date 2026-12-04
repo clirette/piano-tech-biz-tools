@@ -68,16 +68,17 @@ export function useInvoices() {
     return invoice;
   }
 
-  function updateInvoice(id: string, changes: Partial<Omit<Invoice, 'id' | 'createdAt'>>) {
-    setInvoices(prev =>
+  /** Returns false if the change could not be written to storage (e.g. it is full). */
+  function updateInvoice(id: string, changes: Partial<Omit<Invoice, 'id' | 'createdAt'>>): boolean {
+    return setInvoices(prev =>
       prev.map(inv =>
         inv.id === id ? { ...inv, ...changes, updatedAt: new Date().toISOString() } : inv,
       ),
     );
   }
 
-  function updateLineItems(id: string, lineItems: LineItem[]) {
-    updateInvoice(id, { lineItems });
+  function updateLineItems(id: string, lineItems: LineItem[]): boolean {
+    return updateInvoice(id, { lineItems });
   }
 
   function deleteInvoice(id: string) {

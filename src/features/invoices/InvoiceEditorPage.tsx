@@ -74,7 +74,11 @@ export function InvoiceEditorPage() {
 
         <LineItemsTable
           lineItems={invoice.lineItems}
-          onChange={items => { if (id) updateLineItems(id, items); setSaved(false); }}
+          onChange={items => {
+            setSaved(false);
+            return id ? updateLineItems(id, items) : false;
+          }}
+          allowPhotos
         />
 
         {/* Notes */}

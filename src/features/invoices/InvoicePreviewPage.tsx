@@ -11,6 +11,7 @@ import { generateInvoicePdf } from '../../utils/pdf';
 import { QrCode } from '../../components/QrCode';
 import { clientDetailLines } from '../../utils/client';
 import { qrMatrix } from '../../utils/qr';
+import { itemsWithPhotos, photoGroupTitle, photoReferenceLabel } from '../../utils/photo';
 import {
   acceptedPaymentLabels,
   invoiceOnlineMethods,
@@ -44,6 +45,7 @@ export function InvoicePreviewPage() {
   const paymentMethods = acceptedPaymentLabels(payment);
   const onlineMethods = invoiceOnlineMethods(payment);
   const qrMethods = onlineMethods.filter(m => methodShowsQr(m) && qrMatrix(m.url!));
+  const photoGroups = itemsWithPhotos(invoice.lineItems);
 
   return (
     <div>
@@ -155,6 +157,9 @@ export function InvoicePreviewPage() {
                   {item.lineNotes && (
                     <div className="text-xs text-slate-400 italic mt-0.5">{item.lineNotes}</div>
                   )}
+                  {photoReferenceLabel(item) && (
+                    <div className="text-xs text-slate-400 mt-0.5">{photoReferenceLabel(item)}</div>
+                  )}
                 </td>
                 <td className="px-3 py-2 text-center text-slate-500 capitalize">{item.type}</td>
                 <td className="px-3 py-2 text-center">{item.quantity}</td>
@@ -233,6 +238,30 @@ export function InvoicePreviewPage() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Photos — mirrors drawPhotosSection in utils/pdf.ts */}
+        {photoGroups.length > 0 && (
+          <div className="border-t border-slate-200 pt-4 mb-4">
+            <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Photos</h3>
+            <div className="space-y-4">
+              {photoGroups.map(item => (
+                <div key={item.id} className="break-inside-avoid">
+                  <p className="text-sm font-semibold text-slate-700 mb-2">{photoGroupTitle(item)}</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {item.photos.map((photo, i) => (
+                      <img
+                        key={photo.id}
+                        src={photo.dataUrl}
+                        alt={`${photoGroupTitle(item)} — photo ${i + 1}`}
+                        className="w-full aspect-[4/3] object-contain bg-slate-50 rounded border border-slate-200 break-inside-avoid"
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}

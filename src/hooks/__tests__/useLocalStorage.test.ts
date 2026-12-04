@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useLocalStorage } from '../useLocalStorage';
 
@@ -43,5 +43,34 @@ describe('useLocalStorage', () => {
     act(() => result.current[1]({ name: 'Piano Pro' }));
     expect(result.current[0]).toEqual({ name: 'Piano Pro' });
     expect(JSON.parse(localStorage.getItem('test-key')!)).toEqual({ name: 'Piano Pro' });
+  });
+});
+
+describe('useLocalStorage — write failures', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('reports whether the write reached storage', () => {
+    const { result } = renderHook(() => useLocalStorage('test-key', 0));
+    let ok: boolean | undefined;
+    act(() => { ok = result.current[1](1); });
+    expect(ok).toBe(true);
+
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    act(() => { ok = result.current[1](2); });
+    setItem.mockRestore();
+    expect(ok).toBe(false);
+    expect(JSON.parse(localStorage.getItem('test-key')!)).toBe(1);
+  });
+
+  it('applies two functional updates made in the same handler', () => {
+    const { result } = renderHook(() => useLocalStorage<number[]>('test-key', []));
+    act(() => {
+      result.current[1](prev => [...prev, 1]);
+      result.current[1](prev => [...prev, 2]);
+    });
+    expect(result.current[0]).toEqual([1, 2]);
+    expect(JSON.parse(localStorage.getItem('test-key')!)).toEqual([1, 2]);
   });
 });

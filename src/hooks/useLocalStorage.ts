@@ -27,14 +27,23 @@ export function useLocalStorage<T>(key: string, defaultValue: T) {
   // Compute and persist the new value synchronously so that navigations
   // triggered in the same event handler see the updated localStorage before
   // the new route's component initialises its own state from storage.
-  function setValueAndPersist(next: T | ((prev: T) => T)) {
+  //
+  // Returns whether the write reached localStorage. It fails when storage is
+  // full — callers adding something large (photos) should check, because the
+  // in-memory state still updates and would otherwise look saved.
+  function setValueAndPersist(next: T | ((prev: T) => T)): boolean {
     const resolved = typeof next === 'function' ? (next as (p: T) => T)(valueRef.current) : next;
+    // Keep the ref current so a second call in the same handler builds on this one.
+    valueRef.current = resolved;
+    let persisted = true;
     try {
       localStorage.setItem(key, JSON.stringify(resolved));
     } catch {
       // Storage may be full or unavailable
+      persisted = false;
     }
     setValue(resolved);
+    return persisted;
   }
 
   return [value, setValueAndPersist] as const;

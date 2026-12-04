@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { LineItem } from '../../../types';
+import React, { useState, useEffect, useRef } from 'react';
+import { LineItem, LineItemPhoto } from '../../../types';
 import { Button } from '../../../components/Button';
 import { formatCurrency, parseToCents } from '../../../utils/currency';
 import { lineItemTotal } from '../../../utils/calculations';
 import { generateId } from '../../../utils/generateId';
+import { compressPhoto } from '../../../utils/photo';
 
 function useIsDesktop(): boolean {
   const [isDesktop, setIsDesktop] = useState(
@@ -33,11 +34,26 @@ const PRESETS: Array<Omit<LineItem, 'id'>> = [
 
 interface LineItemsTableProps {
   lineItems: LineItem[];
-  onChange: (items: LineItem[]) => void;
+  /** Return false when the change could not be saved, so a photo that doesn't fit is rolled back. */
+  onChange: (items: LineItem[]) => boolean | void;
+  /** Show the attach-photo control on each item */
+  allowPhotos?: boolean;
 }
 
-export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
+const STORAGE_FULL_MESSAGE =
+  "There isn't enough storage space left on this device to add that photo. " +
+  'Remove some photos, or export a backup and delete old invoices, then try again.';
+
+export function LineItemsTable({ lineItems, onChange, allowPhotos = false }: LineItemsTableProps) {
   const isDesktop = useIsDesktop();
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  /** Which item the open file picker is attaching to */
+  const photoTargetRef = useRef<string | null>(null);
+  /** Latest items, for code that resumes after awaiting image compression */
+  const lineItemsRef = useRef(lineItems);
+  lineItemsRef.current = lineItems;
+  const [photoBusyId, setPhotoBusyId] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState('');
   const [showPresets, setShowPresets] = useState(false);
   // Track which rows have their notes textarea expanded
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(
@@ -75,7 +91,8 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
   function toggleNotes(id: string) {
     setExpandedNotes(prev => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   }
@@ -95,6 +112,103 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
 
   function removeItem(id: string) {
     onChange(lineItems.filter(item => item.id !== id));
+  }
+
+  function pickPhotos(id: string) {
+    photoTargetRef.current = id;
+    setPhotoError('');
+    photoInputRef.current?.click();
+  }
+
+  async function handlePhotoFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ''; // so picking the same file again still fires onChange
+    const id = photoTargetRef.current;
+    if (!id || files.length === 0) return;
+
+    setPhotoBusyId(id);
+    const added: LineItemPhoto[] = [];
+    const unreadable: string[] = [];
+    for (const file of files) {
+      try {
+        added.push(await compressPhoto(file));
+      } catch {
+        unreadable.push(file.name);
+      }
+    }
+    setPhotoBusyId(null);
+
+    const errors: string[] = [];
+    if (unreadable.length) {
+      errors.push(`Couldn't read ${unreadable.join(', ')} as a photo. Try a JPEG or PNG.`);
+    }
+    const current = lineItemsRef.current;
+    if (added.length && current.some(item => item.id === id)) {
+      const next = current.map(item =>
+        item.id === id ? { ...item, photos: [...(item.photos ?? []), ...added] } : item,
+      );
+      if (onChange(next) === false) {
+        onChange(current); // put back what was saved, so the screen matches storage
+        errors.push(STORAGE_FULL_MESSAGE);
+      }
+    }
+    setPhotoError(errors.join(' '));
+  }
+
+  function removePhoto(itemId: string, photoId: string) {
+    const item = lineItems.find(i => i.id === itemId);
+    const photos = (item?.photos ?? []).filter(p => p.id !== photoId);
+    updateItem(itemId, { photos: photos.length ? photos : undefined });
+    setPhotoError('');
+  }
+
+  function renderPhotos(item: LineItem) {
+    const photos = item.photos ?? [];
+    const busy = photoBusyId === item.id;
+    if (!allowPhotos || (photos.length === 0 && !busy)) return null;
+    return (
+      <div className="flex flex-wrap gap-2">
+        {photos.map((photo, i) => (
+          <div key={photo.id} className="relative">
+            <img
+              src={photo.dataUrl}
+              alt={`Photo ${i + 1} for ${item.description || 'this item'}`}
+              className="h-16 w-16 rounded border border-slate-200 object-cover bg-white"
+            />
+            <button
+              onClick={() => removePhoto(item.id, photo.id)}
+              className="absolute -top-2 -right-2 h-5 w-5 rounded-full bg-white border border-slate-300 text-slate-500 hover:text-red-500 hover:border-red-300 text-xs leading-none shadow-sm"
+              title="Remove photo"
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        {busy && (
+          <div className="h-16 w-16 rounded border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-400">
+            Adding…
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function photoButton(item: LineItem, className: string) {
+    if (!allowPhotos) return null;
+    const count = item.photos?.length ?? 0;
+    return (
+      <button
+        onClick={() => pickPhotos(item.id)}
+        disabled={photoBusyId !== null}
+        className={`${className} transition-colors leading-none disabled:opacity-40 ${
+          count ? 'text-brand-500 hover:text-brand-700' : 'text-slate-300 hover:text-slate-500'
+        }`}
+        title="Attach photo"
+        aria-label={count ? `Attach photo (${count} attached)` : 'Attach photo'}
+      >
+        📷
+      </button>
+    );
   }
 
   function handlePriceBlur(id: string, rawValue: string) {
@@ -147,6 +261,23 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
           </Button>
         </div>
       </div>
+
+      {allowPhotos && (
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={handlePhotoFiles}
+          data-testid="line-item-photo-input"
+        />
+      )}
+      {photoError && (
+        <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          {photoError}
+        </p>
+      )}
 
       {lineItems.length === 0 ? (
         <p className="text-sm text-slate-400 py-4 text-center">
@@ -230,6 +361,7 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
                   </td>
                   <td className="py-2">
                     <div className="flex items-center gap-1">
+                      {photoButton(item, 'text-sm px-1')}
                       <button
                         onClick={() => toggleNotes(item.id)}
                         className={`transition-colors text-sm leading-none px-1 ${
@@ -264,6 +396,13 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
                     </td>
                   </tr>
                 )}
+                {renderPhotos(item) && (
+                  <tr className="bg-slate-50">
+                    <td colSpan={7} className="px-3 pb-3 pt-2">
+                      {renderPhotos(item)}
+                    </td>
+                  </tr>
+                )}
                 </React.Fragment>
               ))}
             </tbody>
@@ -283,6 +422,7 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
                     onChange={e => updateItem(item.id, { description: e.target.value })}
                     placeholder="Service description"
                   />
+                  {photoButton(item, 'p-2 rounded text-base')}
                   <button
                     onClick={() => toggleNotes(item.id)}
                     className={`p-2 rounded transition-colors text-base leading-none ${
@@ -371,6 +511,9 @@ export function LineItemsTable({ lineItems, onChange }: LineItemsTableProps) {
                     onChange={e => updateItem(item.id, { lineNotes: e.target.value || undefined })}
                   />
                 )}
+
+                {/* Photos */}
+                {renderPhotos(item)}
               </div>
             </React.Fragment>
           ))}
